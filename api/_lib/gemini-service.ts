@@ -94,6 +94,8 @@ ${specialty}와 협업할 수 있는 **구체적인 업체 유형들**을 제시
       const response = await this.ai.models.generateContent({
         model: AI_CONFIG.GEMINI_MODEL,
         contents: prompt,
+        // 서버 제한(60초)보다 먼저 끊어, 늦을 때도 원인이 서버 기록에 남게 한다
+        config: { httpOptions: { timeout: 45000 } },
       });
 
       const analysisText = response.text || `${specialty} 전문분야에 대한 분석을 수행할 수 없습니다.`;
