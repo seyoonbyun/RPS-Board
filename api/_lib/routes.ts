@@ -2398,20 +2398,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.log(`✅ AI 분석 완료 - user: ${user.email}, duration: ${duration}ms (${(duration/1000).toFixed(2)}초)`);
       console.log(`📊 새로운 AI 분석 결과 생성 - specialty: ${userProfile.specialty}, analysis length: ${analysis.analysis?.length}자`);
 
-      // 구글 시트에서 모든 활성 멤버 가져오기
-      const allUsers = await googleSheetsService.getAllUsers();
-      const activeMembers = allUsers.filter(user => user.status === '활동중');
-
-      // 시너지 분야와 매칭되는 멤버 찾기
-      const matchingMembers = await geminiService.findMatchingMembers(analysis.synergyFields, activeMembers);
-
+      // 다른 멤버의 행(비밀번호 칸 포함)은 응답에 싣지 않는다 — 화면이 쓰지 않는 값이었다
       const responseData = {
         userSpecialty: userProfile.specialty,
         analysis: analysis.analysis,
         synergyFields: analysis.synergyFields,
         priorities: analysis.priorities,
-        matchingMembers: matchingMembers.slice(0, 20), // 최대 20명
-        totalMatches: matchingMembers.length,
         debugInfo: {
           requestedUserId: userId,
           requestedUserEmail: user.email,

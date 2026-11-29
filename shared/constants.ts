@@ -132,7 +132,7 @@ export const CACHE_CONFIG = {
 
 // AI 모델 설정 상수
 export const AI_CONFIG = {
-  GEMINI_MODEL: 'gemini-2.5-flash',
+  GEMINI_MODEL: 'gemini-3.8-flash',
   GEMINI_PRO_MODEL: 'gemini-2.5-pro',
   GEMINI_IMAGE_MODEL: 'gemini-2.0-flash-preview-image-generation'
 } as const;
