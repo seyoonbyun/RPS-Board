@@ -9,6 +9,7 @@ REM   watcher       new chapter       -> full launch pipeline
 REM   auto_publish  verified, still 404 -> publish the site (WHOLE site)
 REM   publish_watch page went live    -> notify owner + post the result
 REM   dropdowns     keep intake sheet lists in step with Master
+REM   ai_fail_watch AI briefing failures in ActivityLog -> email + SMS to admin
 REM
 REM Order matters: acknowledge first (fastest, cheapest), create next,
 REM finish last. publish_watch only acts on rows already marked created.
@@ -56,5 +57,8 @@ echo -- publish_watch exit=%ERRORLEVEL% >> "%LOG%"
 
 "%PY%" -u "%HERE%dropdowns.py" --apply >> "%LOG%" 2>&1
 echo -- dropdowns exit=%ERRORLEVEL% >> "%LOG%"
+
+"%PY%" -u "%HERE%ai_fail_watch.py" --apply >> "%LOG%" 2>&1
+echo -- ai_fail_watch exit=%ERRORLEVEL% >> "%LOG%"
 
 endlocal

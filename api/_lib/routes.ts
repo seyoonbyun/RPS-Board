@@ -2423,6 +2423,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     } catch (error) {
       console.error(`❌ AI specialty analysis error for userId ${req.params.userId}:`, error);
+      // 실패도 ActivityLog 에 남긴다 — 성공만 적던 탓에 2026-06~11 다섯 달 중단을 아무도 몰랐다.
+      // 감시 작업(automation/ai_fail_watch.py)이 이 줄을 보고 관리자에게 알린다.
+      try {
+        const { getGoogleSheetsService } = await import('./google-sheets.js');
+        const sheetsForFailLog = getGoogleSheetsService();
+        if (sheetsForFailLog) {
+          const reason = String((error as Error)?.message || error).replace(/\s+/g, ' ').slice(0, 300);
+          await sheetsForFailLog.logActivity(`userId:${req.params.userId}`, 'AI 분석 실패', reason);
+        }
+      } catch (logError) {
+        console.error('AI 분석 실패 기록을 남기지 못함:', logError);
+      }
       res.status(500).json({ message: "AI 전문분야 분석 중 오류가 발생했습니다" });
     }
   });
