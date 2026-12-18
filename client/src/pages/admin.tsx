@@ -364,10 +364,45 @@ interface WithdrawalHistoryItem {
 // ── CSV 일괄 등록 ──
 // 서버 한 번 호출은 60초 제한이 있어, 멤버를 10명씩 나눠 보낸다.
 const CSV_CHUNK_ROWS = 10;
-const CSV_HEADER = '이메일,지역,챕터,멤버명,산업군,회사,권한,비밀번호';
 
-/** CSV 파일을 읽어 머리글·빈 줄·양식 예시 줄을 뺀 멤버 줄만 돌려준다. (엑셀 저장본 = UTF-8 또는 EUC-KR) */
-async function readCsvMemberRows(file: File): Promise<string[]> {
+/**
+ * CSV 글자를 줄·칸으로 나눈다. 엑셀 규칙 그대로:
+ * 칸 안에 쉼표·줄바꿈·따옴표가 있으면 "…" 로 감싸고, 칸 안의 따옴표는 "" 로 적는다.
+ * (쉼표로만 자르면 회사명 「A, B」에서 칸이 밀린다)
+ */
+function parseCsvText(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; } else { quoted = false; }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"' && cell.trim() === '') {
+      cell = '';
+      quoted = true;
+    } else if (ch === ',') {
+      row.push(cell); cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); cell = '';
+      rows.push(row); row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell !== '' || row.length > 0) { row.push(cell); rows.push(row); }
+  // 칸 앞뒤 공백 정리, 칸 안의 줄바꿈은 한 칸 띄어쓰기로
+  return rows.map((r) => r.map((c) => c.replace(/\s*[\r\n]+\s*/g, ' ').trim()));
+}
+
+/** CSV 파일을 읽어 머리글·빈 줄·양식 예시 줄을 뺀 멤버 줄(칸 배열)만 돌려준다. (엑셀 저장본 = UTF-8 또는 EUC-KR) */
+async function readCsvMemberRows(file: File): Promise<string[][]> {
   const buf = await file.arrayBuffer();
   let text: string;
   try {
@@ -375,13 +410,24 @@ async function readCsvMemberRows(file: File): Promise<string[]> {
   } catch {
     text = new TextDecoder('euc-kr').decode(buf);
   }
-  const lines = text
-    .replace(/^\uFEFF/, '')
-    .split(/\r\n|\n|\r/)
-    .filter((line) => line.split(',').some((part) => part.trim()));
+  const rows = parseCsvText(text.replace(/^\uFEFF/, '')).filter((cells) => cells.some((c) => c));
   // 첫 칸에 이메일이 없으면 머리글 줄이다
-  if (lines.length > 0 && !lines[0].split(',')[0].includes('@')) lines.shift();
-  return lines.filter((line) => !/^example@/i.test(line.trim()));
+  if (rows.length > 0 && !rows[0][0].includes('@')) rows.shift();
+  return rows.filter((cells) => !/^example@/i.test(cells[0]));
+}
+
+/** 엑셀이 숫자로 저장하며 앞자리 0 을 지운 비밀번호(0123 → 123)를 4자리로 되돌린다. 빈칸이면 서버 기본값을 쓴다. */
+function padCsvPassword(value: string | undefined): string {
+  const pw = (value || '').trim();
+  return /^\d{1,3}$/.test(pw) ? pw.padStart(4, '0') : pw;
+}
+
+/** 권한 칸 표기를 Admin / Growth / Member 로 맞춘다 (서버 CSV 처리와 같은 규칙, 모르는 값은 Member). */
+function normalizeCsvAuth(value: string | undefined): string {
+  const lower = (value || '').toLowerCase().trim();
+  if (lower === 'admin' || lower === '어드민') return 'Admin';
+  if (['growth', '그로스', '그로쓰', '성장팀', '성장', '성장 코디네이터', '성장코디네이터', '성장코디'].includes(lower)) return 'Growth';
+  return 'Member';
 }
 
 type CsvResult = { processedCount: number; total: number; errors: string[] };
@@ -895,14 +941,23 @@ export default function AdminPage() {
         throw new Error('등록할 멤버가 없습니다. 두 번째 행부터 멤버 정보를 입력해 주세요.');
       }
 
+      // 칸 순서: 이메일, 지역, 챕터, 멤버명, 산업군, 회사, 권한(선택), 비밀번호(선택)
       const errors: string[] = [];
-      const valid: string[] = [];
-      rows.forEach((row) => {
-        const parts = row.split(',').map((part) => part.trim());
-        if (parts.length < 4 || !parts[0] || !parts[3]) {
-          errors.push(`${parts[0] || row}: 이메일·지역·챕터·멤버명 4칸이 필요합니다`);
+      const valid: Array<Record<string, string>> = [];
+      rows.forEach((cells) => {
+        if (cells.length < 4 || !cells[0] || !cells[3]) {
+          errors.push(`${cells[0] || cells.join(',')}: 이메일·지역·챕터·멤버명 4칸이 필요합니다`);
         } else {
-          valid.push(row);
+          valid.push({
+            email: cells[0],
+            region: cells[1] || '',
+            chapter: cells[2] || '',
+            memberName: cells[3],
+            industry: cells[4] || '',
+            company: cells[5] || '',
+            auth: normalizeCsvAuth(cells[6]),
+            password: padCsvPassword(cells[7]),
+          });
         }
       });
 
@@ -910,13 +965,13 @@ export default function AdminPage() {
       setCsvProgress({ done: 0, total: valid.length });
       for (let i = 0; i < valid.length; i += CSV_CHUNK_ROWS) {
         const chunk = valid.slice(i, i + CSV_CHUNK_ROWS);
-        const formData = new FormData();
-        formData.append(
-          'file',
-          new File([[CSV_HEADER, ...chunk].join('\n')], 'members.csv', { type: 'text/csv' })
-        );
         try {
-          const response = await apiFetch('/api/csv/process', { method: 'POST', body: formData });
+          // 칸을 이미 나눈 값 그대로 보낸다 — 서버가 쉼표로 다시 자르지 않는다
+          const response = await apiFetch('/api/admin/bulk-add-users', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ users: chunk, adminEmail: currentUser?.email }),
+          });
           const data = await response.json().catch(() => ({}));
           if (!response.ok) {
             throw new Error(data.message || data.details || data.error || `서버 응답 ${response.status}`);
@@ -925,8 +980,8 @@ export default function AdminPage() {
           if (Array.isArray(data.errors)) errors.push(...data.errors);
         } catch (error: any) {
           // 이 묶음부터는 결과를 알 수 없다 — 남은 줄을 모두 '확인 필요'로 남기고 멈춘다
-          valid.slice(i).forEach((row) => {
-            errors.push(`${row.split(',')[0].trim()}: 등록 결과를 확인하지 못했습니다 (${error.message})`);
+          valid.slice(i).forEach((user) => {
+            errors.push(`${user.email}: 등록 결과를 확인하지 못했습니다 (${error.message})`);
           });
           break;
         }
