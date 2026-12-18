@@ -361,6 +361,31 @@ interface WithdrawalHistoryItem {
   memberName: string;
 }
 
+// ── CSV 일괄 등록 ──
+// 서버 한 번 호출은 60초 제한이 있어, 멤버를 10명씩 나눠 보낸다.
+const CSV_CHUNK_ROWS = 10;
+const CSV_HEADER = '이메일,지역,챕터,멤버명,산업군,회사,권한,비밀번호';
+
+/** CSV 파일을 읽어 머리글·빈 줄·양식 예시 줄을 뺀 멤버 줄만 돌려준다. (엑셀 저장본 = UTF-8 또는 EUC-KR) */
+async function readCsvMemberRows(file: File): Promise<string[]> {
+  const buf = await file.arrayBuffer();
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    text = new TextDecoder('euc-kr').decode(buf);
+  }
+  const lines = text
+    .replace(/^\uFEFF/, '')
+    .split(/\r\n|\n|\r/)
+    .filter((line) => line.split(',').some((part) => part.trim()));
+  // 첫 칸에 이메일이 없으면 머리글 줄이다
+  if (lines.length > 0 && !lines[0].split(',')[0].includes('@')) lines.shift();
+  return lines.filter((line) => !/^example@/i.test(line.trim()));
+}
+
+type CsvResult = { processedCount: number; total: number; errors: string[] };
+
 export default function AdminPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -441,6 +466,8 @@ export default function AdminPage() {
     refetchInterval: 60000,
   });
   const [addMode, setAddMode] = useState<'single' | 'csv'>('single');
+  const [csvProgress, setCsvProgress] = useState<{ done: number; total: number } | null>(null);
+  const [csvResult, setCsvResult] = useState<CsvResult | null>(null);
   const [regionFilter, setRegionFilter] = useState<string>('__all__');
   const [chapterFilter, setChapterFilter] = useState<string>('__all__');
   // showWithdrawalHistory replaced by activeModal === 'history'
@@ -862,36 +889,71 @@ export default function AdminPage() {
 
   // CSV 파일 업로드 처리
   const csvProcessMutation = useMutation({
-    mutationFn: async (formData: FormData) => {
-      const response = await fetch('/api/csv/process', {
-        method: 'POST',
-        body: formData
-      });
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || 'CSV 파일 처리 실패');
+    mutationFn: async (file: File): Promise<CsvResult> => {
+      const rows = await readCsvMemberRows(file);
+      if (rows.length === 0) {
+        throw new Error('등록할 멤버가 없습니다. 두 번째 행부터 멤버 정보를 입력해 주세요.');
       }
-      return await response.json();
+
+      const errors: string[] = [];
+      const valid: string[] = [];
+      rows.forEach((row) => {
+        const parts = row.split(',').map((part) => part.trim());
+        if (parts.length < 4 || !parts[0] || !parts[3]) {
+          errors.push(`${parts[0] || row}: 이메일·지역·챕터·멤버명 4칸이 필요합니다`);
+        } else {
+          valid.push(row);
+        }
+      });
+
+      let processedCount = 0;
+      setCsvProgress({ done: 0, total: valid.length });
+      for (let i = 0; i < valid.length; i += CSV_CHUNK_ROWS) {
+        const chunk = valid.slice(i, i + CSV_CHUNK_ROWS);
+        const formData = new FormData();
+        formData.append(
+          'file',
+          new File([[CSV_HEADER, ...chunk].join('\n')], 'members.csv', { type: 'text/csv' })
+        );
+        try {
+          const response = await apiFetch('/api/csv/process', { method: 'POST', body: formData });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            throw new Error(data.message || data.details || data.error || `서버 응답 ${response.status}`);
+          }
+          processedCount += data.processedCount || 0;
+          if (Array.isArray(data.errors)) errors.push(...data.errors);
+        } catch (error: any) {
+          // 이 묶음부터는 결과를 알 수 없다 — 남은 줄을 모두 '확인 필요'로 남기고 멈춘다
+          valid.slice(i).forEach((row) => {
+            errors.push(`${row.split(',')[0].trim()}: 등록 결과를 확인하지 못했습니다 (${error.message})`);
+          });
+          break;
+        }
+        setCsvProgress({ done: Math.min(i + CSV_CHUNK_ROWS, valid.length), total: valid.length });
+      }
+
+      return { processedCount, total: rows.length, errors };
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      
-      const hasErrors = data.errors && data.errors.length > 0;
-      const title = data.message; // 서버에서 온 메시지 그대로 사용
-      const description = hasErrors
-        ? "이미 존재하는 멤버이거나 잘못된 양식의 파일입니다."
-        : "새로운 멤버의 시트 생성이 완료되었습니다 !";
-      
+      queryClient.refetchQueries({ queryKey: ["/api/admin/users"] });
+      setCsvProgress(null);
+      setCsvResult(data);
+
+      const hasErrors = data.errors.length > 0;
       toast({
-        title,
-        description,
+        title: hasErrors
+          ? `멤버 일괄 등록 : ${data.processedCount}명 추가 (${data.errors.length}건 확인 필요)`
+          : `멤버 일괄 등록 성공 : ${data.processedCount}명 추가`,
+        description: hasErrors
+          ? "등록되지 않은 줄은 아래 목록에서 확인해 주세요."
+          : "새로운 멤버의 RPS Board 생성이 완료되었습니다 !",
         className: "bg-white text-gray-900"
       });
-      
-      // CSV 업로드 성공 시에도 다이얼로그 닫기 (개별 추가와 동일)
-      setShowAddUserDialog(false);
     },
     onError: (error: any) => {
+      setCsvProgress(null);
       toast({
         title: "CSV 파일 처리 오류",
         description: error.message || "CSV 파일 처리 중 오류가 발생했습니다",
@@ -903,11 +965,17 @@ export default function AdminPage() {
 
   // CSV 파일 선택 완료 처리
   const handleCSVFileSelected = (file: File) => {
-    // 파일을 FormData로 변환해서 서버로 전송
-    const formData = new FormData();
-    formData.append('file', file);
-    
-    csvProcessMutation.mutate(formData);
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+      toast({
+        title: "CSV 파일만 업로드할 수 있습니다",
+        description: "엑셀 파일은 '다른 이름으로 저장'에서 CSV 형식으로 저장한 뒤 올려 주세요.",
+        variant: "destructive",
+        className: "bg-white text-gray-900"
+      });
+      return;
+    }
+    setCsvResult(null);
+    csvProcessMutation.mutate(file);
   };
 
   // 권한 확인 중이거나 권한이 없으면 로딩 또는 리다이렉트
@@ -1684,6 +1752,7 @@ export default function AdminPage() {
                 <Button
                   variant="outline"
                   className="w-full py-6 border-red-600 text-red-600 hover:bg-red-50"
+                  disabled={csvProcessMutation.isPending}
                   onClick={() => {
                     const input = document.createElement('input');
                     input.type = 'file';
@@ -1691,15 +1760,37 @@ export default function AdminPage() {
                     input.onchange = (e) => {
                       const file = (e.target as HTMLInputElement).files?.[0];
                       if (file) {
-                        console.log('CSV uploaded:', file.name);
+                        handleCSVFileSelected(file);
                       }
                     };
                     input.click();
                   }}
                 >
                   <FileText className="w-5 h-5 mr-2" />
-                  CSV 파일 업로드
+                  {csvProcessMutation.isPending
+                    ? `등록 중...${csvProgress ? ` ${csvProgress.done}/${csvProgress.total}명` : ''}`
+                    : 'CSV 파일 업로드'}
                 </Button>
+
+                {csvProcessMutation.isPending && (
+                  <p className="text-sm text-red-600">등록이 끝날 때까지 이 창을 닫지 말아 주세요.</p>
+                )}
+
+                {csvResult && !csvProcessMutation.isPending && (
+                  <div className="border border-gray-200 rounded-lg p-4 text-sm" data-testid="csv-result">
+                    <p className="font-medium text-gray-900">
+                      파일의 멤버 {csvResult.total}명 중 {csvResult.processedCount}명 등록 완료
+                      {csvResult.errors.length > 0 && ` · ${csvResult.errors.length}건 확인 필요`}
+                    </p>
+                    {csvResult.errors.length > 0 && (
+                      <ul className="mt-2 space-y-1 text-red-600 max-h-40 overflow-y-auto">
+                        {csvResult.errors.map((message, idx) => (
+                          <li key={idx}>• {message}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
 
                 <div className="border-l-4 border-red-200 bg-red-50 p-4 rounded-r-lg">
                   <h4 className="font-medium text-gray-900 mb-3">CSV 파일 형식 안내</h4>
@@ -1716,7 +1807,8 @@ export default function AdminPage() {
                   <button
                     onClick={() => {
                       const csvContent = "이메일,지역,챕터,멤버명,산업군,회사,권한,비밀번호\nexample@email.com,Seoul1 서울1,하이,홍길동,IT,테크회사,Member,1234";
-                      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                      // BOM 을 붙여야 엑셀에서 한글이 깨지지 않는다
+                      const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
                       const link = document.createElement('a');
                       link.href = URL.createObjectURL(blob);
                       link.download = 'member_template.csv';
