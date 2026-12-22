@@ -131,6 +131,9 @@ def run_pipeline(app: dict, region_eng: str, region_kor: str,
            "--kor", app["chapter_kor"],
            "--region", region_eng,
            "--region-kor", region_kor,
+           # 신청서 표기 그대로(`Daegu2 대구2`). imweb 이름(`대구`)만 넘기면 Connect 가
+           # 대구1 명단을 내준다 (2026-12-22 라이온즈).
+           "--region-applied", app["region_kor"],
            "--launch", app["launch"]]
     if app["chapter_eng"]:                       # 사람이 미리 확정해 둔 경우만
         cmd += ["--chapter", app["chapter_eng"]]

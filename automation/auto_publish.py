@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import intake                                               # noqa: E402
 import proclog                                              # noqa: E402
 from notify import send_sms_admin                           # noqa: E402
-from publish_watch import is_published                      # noqa: E402
+from publish_watch import publish_status                     # noqa: E402
 
 #: 시트 `처리로그` 에 남기는 표시. 이 표시의 개수가 곧 시도 횟수다.
 MARK = "자동게시 요청"
@@ -84,7 +84,9 @@ def main() -> int:
 
     todo, skipped = [], []
     for x in created:
-        if is_published(x["page"]) is not False:      # 이미 200 이거나 판정 불가
+        # 재사용 페이지(폐쇄 챕터 페이지를 바꿔 쓴 것)는 주소가 처음부터 200 이다 —
+        # `publish_status` 가 「바꾼 뒤에 게시됐는가」로 가려 준다 (2026-12-22).
+        if publish_status(x) is not False:            # 이미 공개됐거나 판정 불가
             continue
         (skipped if tries(x) >= MAX_TRIES else todo).append(x)
 
@@ -100,7 +102,7 @@ def main() -> int:
 
     for x in todo:
         label = f"{x['region_kor']} {x['chapter_kor']}".strip() or x["key"]
-        print(f"  ▶ {x['row']}행 {label} · /{x['page']} 가 아직 404 → 게시 필요")
+        print(f"  ▶ {x['row']}행 {label} · /{x['page']} 가 아직 게시 전 → 게시 필요")
 
     if not a.apply:
         print("\n[dry-run] 게시하지 않았다. --apply 를 붙일 것.")

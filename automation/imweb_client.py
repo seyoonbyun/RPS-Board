@@ -34,7 +34,7 @@ except Exception:
     pass
 
 SITE = "https://rpi-bnikorea.imweb.me"
-PROFILE_DIR = Path(r"C:\Users\Gram\desktop\connect_tl_report\connect\imweb_profile")
+PROFILE_DIR = Path(r"C:\BNI\connect_tl_report\connect\imweb_profile")
 # imweb 로그인 쿠키는 **세션 쿠키**라 브라우저가 비정상 종료되면 프로필에 안 남는다.
 # 로그인에 성공하면 여기에 따로 받아 두고, 다음 실행 때 프로필이 비어 있으면 되부어 준다.
 STATE_FILE = PROFILE_DIR.parent / "imweb_cookies.json"
@@ -239,10 +239,16 @@ class ImwebClient:
           라우팅되지 않아 **게시해도 404** 다.
           → 복제 뒤에는 반드시 `place_page()` 로 자리를 확정할 것.
         """
-        j = self._post("menu_copy.cm", {"org_code": org_code, "name": "", "pos": pos})
-        if j.get("msg") != "SUCCESS" or not j.get("data", {}).get("code"):
-            raise ImwebError(f"복제 실패: {str(j)[:200]}")
-        return j["data"]["code"]
+        # ⚠ 2026-12-22: imweb 이 `/admin/ajax/menu_copy.cm` 을 없앴다(HTTP 404 — 라이온즈
+        #   런칭이 여기서 멈췄다). 편집기(`/admin/js/menu.js` 주석)가 밝힌 새 길은 게시와
+        #   같은 게이트웨이의 `POST /design-mode/site-resources/menus/:code/duplicate` 다.
+        #   응답 모양을 믿지 않고 **메뉴 목록의 전후 차이**로 새 code 를 확정한다.
+        before = set(self.menu_list())
+        j = self._gateway("POST", f"/design-mode/site-resources/menus/{org_code}/duplicate")
+        fresh = sorted(set(self.menu_list()) - before)
+        if len(fresh) != 1:
+            raise ImwebError(f"복제 실패 — 새 페이지 {len(fresh)}개 {fresh}: {str(j)[:200]}")
+        return fresh[0]
 
     def move_page(self, code: str, target: str, parent_code: str = "",
                   prev_code: str = "", next_code: str = "") -> dict:
@@ -454,6 +460,28 @@ class ImwebClient:
             if sec.get("category") == "visual":
                 return code, sec
         raise ImwebError(f"비주얼 섹션이 없다: {page_code}")
+
+    def adopt_template_text(self, page_code: str, tpl_code: str) -> None:
+        """폐쇄 챕터 페이지를 새 챕터용으로 다시 쓸 때, 본문을 템플릿과 같은 모양으로 맞춘다.
+
+        2026-12-22: imweb 새 복제 API 가 메뉴 100개 한도로 거절해(하단 최상위 138개)
+        **폐쇄된 챕터의 페이지를 신생 챕터 페이지로 바꿔 쓴다**(사용자 지시).
+        옛 페이지는 시트 링크가 단축링크이거나 없어서 `set_chapter_content` 가 못 찾는다 →
+        템플릿의 본문 HTML 을 그대로 옮겨 놓고, QR·시트 링크는 그 함수가 바꾼다.
+        (이미지는 사이트 공용 경로라 다른 섹션의 파일명을 그대로 써도 나온다.)
+        """
+        tpl = self.visual_section(tpl_code)[1]["data"]["slide_data"][0]
+        sec_code, sec = self.visual_section(page_code)
+        data = json.loads(json.dumps(sec["data"]))
+        slide = data["slide_data"][0]
+        slide["text"] = tpl["text"]
+        for k in ("link", "new_window", "use_link_code", "link_code", "link_type", "link_url"):
+            if k in tpl:
+                slide[k] = tpl[k]
+        self.save_section(page_code, sec_code, data)
+        after = self.visual_section(page_code)[1]["data"]["slide_data"][0]["text"]
+        if after != tpl["text"]:
+            raise ImwebError("템플릿 본문이 반영되지 않았다")
 
     def set_chapter_content(self, page_code: str, qr_png: Path, sheet_url: str) -> None:
         """챕터·ALL 페이지에서 바뀌는 건 QR 이미지와 시트 링크 **둘뿐**이다.

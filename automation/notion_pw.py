@@ -56,10 +56,13 @@ SYNC_PY = Path(r"C:\DEV\rpslist\sync.py")
 API = "https://api.notion.com/v1"
 VERSION = "2022-06-28"
 
-# 정본 (개인 SYOON). 노션 공개 API 의 database_id = 컬렉션 id.
+# 정본 (개인 SYOON).
+# ⚠ 공개 API 의 database_id 는 **표 블록 id** 다(컬렉션 id 가 아니다).
+#   2026-12-22 까지 컬렉션 id(0a31f7f1…·6e20825b…)가 적혀 있어, 토큰이 있어도 404 였다.
+#   확인: 정본 페이지의 `GET /blocks/<페이지>/children` 에 나오는 child_database 의 id.
 MASTER_TOKEN_FILE = "notion_syoon_token.txt"
-MASTER_REGION_DB = "0a31f7f1-2e20-48c9-bd4a-d369f1883e79"
-MASTER_CHAPTER_DB = "6e20825b-40d4-459c-a6b5-a084580a11a1"
+MASTER_REGION_DB = "6de708d1-c08c-418f-8344-7e6e2dbe64a6"     # Admin & By region
+MASTER_CHAPTER_DB = "32b5fd4c-c6ba-4405-b4ba-45f139a3a9c5"    # Chapter Viewer PW.
 
 # 모 시트 표기 → 정본 `지역명` 표기. 정본은 `Central 중구` 로 통일돼 있다(2026-10-07 사용자 확정).
 MASTER_REGION_ALIAS = {"Seoul Central 중구": "Central 중구"}

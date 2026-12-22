@@ -48,7 +48,7 @@ TEMPLATE_CHAPTER = "106 온리원"     # 챕터 페이지
 TEMPLATE_ALL = "안양 ALL"           # 지역 ALL 페이지 (본문이 QR 하나뿐이라 결함 무관)
 TEMPLATE_REGION = "화성"            # 지역 페이지 (카드 그리드) — 전수 스캔에서 깨끗
 
-BITLY_TOKEN = Path(r"C:\Users\Gram\desktop\connect_tl_report\connect\bitly_token.txt")
+BITLY_TOKEN = Path(r"C:\BNI\connect_tl_report\connect\bitly_token.txt")
 
 
 @dataclass
@@ -62,6 +62,10 @@ class Plan:
     apply: bool = False
     headful: bool = False
     new_region: bool = False
+    # 신청서의 지역 표기 그대로(`Daegu2 대구2`). `region_kor` 는 imweb 페이지 이름(`대구`)이라
+    # 숫자가 붙는 지역(대구1·대구2)을 구분하지 못한다 — Connect 추출과 모 시트 표기는 이 값으로 정한다.
+    region_applied: str = ""
+    reuse_page: str = ""             # 바꿔 쓸 폐쇄 챕터 페이지 이름 (`37 파라다이스(폐쇄)`)
     steps: list[str] = field(default_factory=list)
     result: dict = field(default_factory=dict)
 
@@ -98,7 +102,7 @@ def run(script: str, *args: str) -> str:
 
 # ---------------------------------------------------------------- [1] BNI Connect
 
-CONNECT_DIR = Path(r"C:\Users\Gram\desktop\connect_tl_report\connect")
+CONNECT_DIR = Path(r"C:\BNI\connect_tl_report\connect")
 DOWNLOAD_PY = Path(r"C:\Users\Gram\.claude\skills\bni-connect-download\download.py")
 MASTER_ID = "1JM37uOEu64D0r6zzKggOsA9ZdcK4wBCx0rpuNoVcIYg"   # MY PowerTeam (archive)
 
@@ -154,6 +158,35 @@ def master_chapters(region_label: str) -> set[str]:
     return out
 
 
+def master_region_labels() -> set[str]:
+    """모 시트 RPS 탭 B열에 실제로 쓰이는 지역 표기 전부."""
+    from google_auth import sa_services
+    _, sheets = sa_services()
+    v = sheets.spreadsheets().values().get(
+        spreadsheetId=MASTER_ID, range="RPS!B2:B").execute().get("values", [])
+    return {r[0].strip() for r in v if r and r[0].strip()}
+
+
+def applied_region(applied: str) -> tuple[str, str]:
+    """신청서 지역 표기(`Daegu2 대구2`) → (모 시트 표기, Connect 지역 한글명 `대구2`).
+
+    2026-12-22 대구2 라이온즈: imweb 이름 `대구` 로 Connect 추출을 받았더니 부분일치로
+    **대구1** 명단이 내려와 신청 챕터를 못 찾고 멈췄다. 지역 표기도 후보가 둘이라
+    `Daegue 대구` 라는 없는 표기를 새로 만들려 했다.
+
+    모 시트 B열에 **그대로 있는 표기일 때만** 돌려준다(없으면 빈 값 → 예전 방식).
+    """
+    applied = " ".join((applied or "").split())
+    if not applied:
+        return "", ""
+    hit = next((l for l in master_region_labels()
+                if " ".join(l.split()).casefold() == applied.casefold()), "")
+    if not hit:
+        return "", ""
+    i = next((k for k, ch in enumerate(hit) if ord(ch) > 127), None)
+    return hit, (hit[i:].strip() if i is not None else "")
+
+
 def master_region_label(region_kor: str) -> str:
     """모 시트 B열의 지역 표기(`Hanam 하남`)를 한글명으로 역인덱싱한다.
 
@@ -163,11 +196,7 @@ def master_region_label(region_kor: str) -> str:
     ⚠ 후보가 2개 이상이면 확정하지 않는다 — `대구` 는 `Daegu1 대구1`·`Daegu2 대구2`,
       `중구`/`센트럴` 은 둘 다 `Seoul Central` 이라 하나로 찍으면 틀린다.
     """
-    from google_auth import sa_services
-    _, sheets = sa_services()
-    v = sheets.spreadsheets().values().get(
-        spreadsheetId=MASTER_ID, range="RPS!B2:B").execute().get("values", [])
-    labels = {r[0].strip() for r in v if r and r[0].strip()}
+    labels = master_region_labels()
 
     kor = region_kor.strip()
     hits = sorted(l for l in labels if l.split(" ", 1)[-1] == kor)      # 정확 일치 우선
@@ -250,13 +279,28 @@ def qr_png_2000(qrcode_id: str, out: Path, ctx) -> Path:
 def step_roster(p: Plan) -> None:
     log("[1] 멤버 명단 → 모 시트")
 
+    # 신청서 지역 표기가 모 시트에 있으면 그것이 기준이다(대구1·대구2 구분).
+    applied_label, connect_name = ("", "") if p.new_region else applied_region(p.region_applied)
+    if applied_label:
+        log(f"    신청서 지역 표기 확인: {applied_label} (모 시트와 일치) · Connect 지역 `{connect_name}`")
+
     if not p.xls:
-        p.xls = download_connect_extract(
-            p.region_kor, OUT / f"{p.region_eng}All" / "connect", headless=not p.headful)
+        dest = OUT / f"{p.region_eng}All" / "connect"
+        want = connect_name or p.region_kor
+        try:
+            p.xls = download_connect_extract(want, dest, headless=not p.headful)
+        except RuntimeError:
+            # Connect 드롭다운 표기가 모 시트와 다를 때만 짧은 이름으로 다시 받는다.
+            # 짧은 이름이 여러 지역에 걸리면(대구 → 대구1·대구2) 다른 지역 명단이 오므로 안 한다.
+            if want == p.region_kor or not master_region_label(p.region_kor):
+                raise
+            log(f"    `{want}` 로 못 받아 `{p.region_kor}` 로 다시 받는다")
+            p.xls = download_connect_extract(p.region_kor, dest, headless=not p.headful)
 
     # 지역 표기(모 시트 B열 형식). `머리글 없이 내보내기` 파일엔 지역이 없어 여기서 확정한다.
     from roster_gen import parse
-    label = parse(p.xls)[0] or ("" if p.new_region else master_region_label(p.region_kor))
+    label = applied_label or parse(p.xls)[0] or (
+        "" if p.new_region else master_region_label(p.region_kor))
     if not label:
         label = f"{p.region_eng} {p.region_kor}"      # 신규 지역은 모 시트에 아직 없다
         log(f"    지역 표기 신규 생성: {label}")
@@ -294,10 +338,16 @@ def step_roster(p: Plan) -> None:
         p.chapter_eng = eng
         log(f"    챕터 영문명 자동 확정: {p.chapter_kor} → **{eng}**  (모 시트에 없는 신규 챕터)")
 
-    args = [str(p.xls), "--chapter", p.chapter_eng, "--region", p.result["region_label"]]
+    # 커넥트 상태가 `활동중` 인 멤버만 넣는다(사용자 결정 2026-12-22).
+    # 라이온즈 런칭 때 `무효` 2건(한 명은 활동중 계정과 같은 이메일의 중복)이 그대로 들어갔다.
+    args = [str(p.xls), "--chapter", p.chapter_eng, "--region", p.result["region_label"],
+            "--only-active"]
     if p.apply:
         args.append("--apply")
     out = run("roster_gen.py", *args)
+    m = re.search(r"^상태 필터: .*$", out, re.M)
+    if m:
+        log("    " + m.group(0))
     log("    " + (out.strip().splitlines() or ["(출력 없음)"])[-1])
 
     # 멤버 수는 완료 보고·게시판 글("총 30명")에 쓰인다.
@@ -331,6 +381,11 @@ def step_sheets(p: Plan) -> None:
         [("chapter", p.chapter_eng, p.chapter_kor, p.launch)]
         + ([("region", p.region_eng, p.region_kor, None)] if p.new_region else [])
     ):
+        # 이어 달리기 — 앞선 실행이 시트를 만들고 뒤 단계에서 멈췄을 때(`--chapter-sheet`).
+        # 다시 만들면 sheet_gen 이 `이미 존재` 로 거부해 영영 못 넘어간다.
+        if p.result.get(f"{kind}_sheet"):
+            log(f"    {kind} 시트 — 이미 만든 것 사용 {p.result[f'{kind}_sheet']}")
+            continue
         args = [f"--{kind}", eng, "--kor", kor]
         if launch:
             args += ["--launch", launch]
@@ -453,6 +508,18 @@ def step_qr(p: Plan) -> None:
         if not url:
             log(f"    ({kind} 건너뜀: 시트 URL 미확보)")
             continue
+        # 이어 달리기 — 같은 시트를 가리키는 단축링크와 QR 그림이 이미 있으면 그대로 쓴다.
+        # (qr_gen 은 같은 슬러그를 `중복` 으로 거부한다.)
+        if p.apply:
+            import qr_gen
+            dup = qr_gen.exists(qr_gen.plan(kind, eng, url)["slug"])
+            png = OUT / (p.chapter_eng if kind == "chapter" else f"{p.region_eng}All") / \
+                f"qr_{kind}_2000.png"
+            sid = re.search(r"/d/([\w-]+)", url)
+            if dup and sid and sid.group(1) in str(dup.get("long_url", "")) and png.exists():
+                p.result[f"{kind}_qr_png"] = png
+                log(f"    {kind} 단축링크·QR — 이미 만든 것 사용 ({png.name})")
+                continue
         args = [f"--{kind}", eng, "--url", url]
         if p.apply:
             args.append("--apply")
@@ -478,12 +545,28 @@ def step_banner(p: Plan) -> None:
         log(f"    지역 로고 {logo.name}")
 
 
+#: imweb 새 복제 API 의 한도 — 「최상위 메뉴와 하위 메뉴는 최대 100개」(2026-12-22 실측).
+MENU_LIMIT = 100
+
+
+def foot_top_count(im: ImwebClient) -> int:
+    """하단(foot) 최상위 메뉴 수. 챕터 페이지가 전부 여기에 쌓인다."""
+    return sum(1 for m in im.menu_list().values()
+               if m.get("pos") == "foot" and not m.get("parent_code"))
+
+
 def step_imweb(p: Plan, im: ImwebClient) -> None:
     log("[5] imweb 페이지")
     p.result["chapter_no"] = im.next_chapter_no()
     log(f"    채번: {p.chapter_page_name}")
 
     if not p.apply:
+        if not (p.reuse_page and p.reuse_page != "auto") and \
+                (p.reuse_page == "auto" or foot_top_count(im) >= MENU_LIMIT):
+            import closed_pages
+            c = closed_pages.pick(im)
+            log(f"    메뉴 한도 → 폐쇄 챕터 페이지 재사용 예정: `{c['name']}` "
+                f"({c['eng']} · 폐쇄 {str(c['closed'])[:10]} · 남는 후보 {c['remaining']}개)")
         log("    (dry-run — 아무것도 만들지 않는다)")
         return
 
@@ -522,7 +605,41 @@ def step_imweb(p: Plan, im: ImwebClient) -> None:
 
     # --- 챕터 페이지
     tpl_c = im.find_by_name(TEMPLATE_CHAPTER)
-    ch_code = im.copy_page(tpl_c["code"], "foot")
+    # 새로 복제할지, 폐쇄 챕터 페이지를 바꿔 쓸지 정한다 (2026-12-22).
+    # imweb 새 복제 API 는 하단 최상위 메뉴가 100개 이상이면 거절한다 → 그때는
+    # `closed_pages.pick()` 이 고른 **폐쇄 챕터의 페이지**를 신생 챕터 페이지로 바꿔 쓴다.
+    old, ch_code = None, ""
+    if p.reuse_page and p.reuse_page != "auto":
+        old = im.find_by_name(p.reuse_page)
+        if not old:
+            raise ImwebError(f"재사용할 페이지를 못 찾았다: {p.reuse_page}")
+    else:
+        need = p.reuse_page == "auto" or foot_top_count(im) >= MENU_LIMIT
+        if not need:
+            try:
+                ch_code = im.copy_page(tpl_c["code"], "foot")
+            except ImwebError as e:
+                if "최대 100" not in str(e):
+                    raise
+                need = True
+        if need:
+            import closed_pages
+            c = closed_pages.pick(im, exclude_codes={tpl_c["code"]})
+            old = im.menu_list()[c["code"]]
+            log(f"    메뉴 한도(하단 최상위 {MENU_LIMIT}개)로 복제 불가 → 폐쇄 챕터 페이지를 바꿔 쓴다")
+            log(f"    선택: `{c['name']}` — {c['eng']} · 폐쇄 {str(c['closed'])[:10]} "
+                f"· 기준 {c['master_file']} · 남는 후보 {c['remaining']}개")
+            p.result["reuse_remaining"] = c["remaining"]
+    if old:
+        if old["code"] == tpl_c["code"]:
+            raise ImwebError("템플릿 페이지는 재사용할 수 없다")
+        ch_code = old["code"]
+        bak = SNAP / f"imweb_page_before_reuse_{ch_code}_{datetime.now():%Y%m%d_%H%M%S}.json"
+        bak.write_text(json.dumps({"menu": old, "page": im.page_data(ch_code)},
+                                  ensure_ascii=False, indent=1), encoding="utf-8")
+        log(f"    재사용: `{old['name']}` ({ch_code}, url={old.get('url')}) · 백업 {bak.name}")
+        im.adopt_template_text(ch_code, tpl_c["code"])
+        p.result["reused_page"] = old["name"]
     # ⚠ `sub_name` — 템플릿(`106 온리원`)의 `Only One` 이 그대로 따라온다. 메뉴 호버에
     #   보이는 값이라 안 고치면 남의 챕터 영문명을 달고 산다(2026-08-26 골든에서 발생).
     fields = {"name": p.chapter_page_name, "password": p.chapter_pw}
@@ -640,6 +757,12 @@ def main() -> None:
     ap.add_argument("--kor", required=True, help="챕터 한글명 (예: 시그니아)")
     ap.add_argument("--region", required=True, help="지역 영문명 (예: Hanam)")
     ap.add_argument("--region-kor", required=True, help="지역 한글명 (예: 하남)")
+    ap.add_argument("--region-applied", default="",
+                    help="신청서 지역 표기 그대로 (예: `Daegu2 대구2`). 숫자가 붙는 지역을 구분한다")
+    ap.add_argument("--reuse-page", default="",
+                    help="새로 복제하지 않고 **폐쇄 챕터의 imweb 페이지를 바꿔 쓴다** "
+                         "(페이지 이름, 예: `37 파라다이스(폐쇄)` / `auto` = 자동 선택). "
+                         "안 줘도 메뉴가 100개 한도에 걸리면 자동으로 고른다")
     ap.add_argument("--launch", required=True, help="런칭일 YYYY-MM-DD (PW 가 여기서 나온다)")
     ap.add_argument("--xls", help="BNI Connect 데이터베이스 추출 .xls")
     ap.add_argument("--chapter-sheet", help="챕터 RPS 시트 URL (이미 만들었다면)")
@@ -657,6 +780,8 @@ def main() -> None:
 
     p = Plan(a.chapter, a.kor, a.region, a.region_kor, a.launch,
              Path(a.xls) if a.xls else None, a.apply, a.headful)
+    p.region_applied = a.region_applied
+    p.reuse_page = a.reuse_page
     p.result["chapter_sheet"] = a.chapter_sheet
     p.result["region_sheet"] = a.region_sheet
     p.result["region_pw"] = a.region_pw
@@ -695,7 +820,8 @@ def main() -> None:
                                      "(역산은 [1] 에서 하기 때문이다)")
                 p.result["region_label"] = (
                     f"{p.region_eng} {p.region_kor}" if p.new_region
-                    else master_region_label(p.region_kor))
+                    else (applied_region(p.region_applied)[0]
+                          or master_region_label(p.region_kor)))
                 log(f"[1] 멤버 명단 — 건너뜀 (지역 표기 {p.result['region_label']})")
                 rep.step("[1] 멤버 명단", "건너뜀")
             else:
@@ -736,14 +862,21 @@ def main() -> None:
     if a.apply:
         out = SNAP / f"launch_{p.chapter_eng}_{datetime.now():%Y%m%d_%H%M%S}.json"
         out.write_text(json.dumps(
-            {"plan": {k: str(v) for k, v in p.result.items()}, "report": report},
+            {"plan": {k: str(v) for k, v in p.result.items()}, "report": report,
+             # 재사용 페이지는 주소가 이미 공개라 404→200 으로 게시를 못 가린다 —
+             # `publish_watch` 가 「이 시각 뒤에 게시됐는가」로 판정한다.
+             "created_utc": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")},
             ensure_ascii=False, indent=1), encoding="utf-8")
         log(f"\n리포트 {out}")
         log("\n▶ 남은 것: 사람이 편집기에서 확인하고 **게시**. 게시 전까지 공개 사이트는 404 다.")
         rep.done(bool(report.get("ok")),
                  f"시트 {p.result.get('chapter_sheet') or '-'}\n"
                  f"페이지 {p.result.get('chapter_page_name') or '-'}\n"
-                 f"리포트 {out.name}")
+                 + (f"폐쇄 챕터 페이지 `{p.result['reused_page']}` 를 바꿔 씀"
+                    + (f" · 남은 후보 {p.result['reuse_remaining']}개"
+                       if p.result.get("reuse_remaining") is not None else "") + "\n"
+                    if p.result.get("reused_page") else "")
+                 + f"리포트 {out.name}")
 
 
 if __name__ == "__main__":

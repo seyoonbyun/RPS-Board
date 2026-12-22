@@ -6,13 +6,12 @@ r"""자격증명·키 파일 경로를 한 곳에서 정한다.
 
 찾는 순서 — **먼저 존재하는 것을 쓴다**:
   1. 환경변수 `MYPT_CRED_DIR`
-  2. 바탕화면 `C:\Users\Gram\desktop\connect_tl_report\connect`          ← 정본(작업용)
-  3. 볼트   `C:\SEYOON\03. Projects\Active\connect_tl_report\secrets`   ← 사본(다른 PC용)
+  2. 바탕화면 `C:\BNI\connect_tl_report\connect`          ← 정본(작업용)
+  3. 볼트   `C:\SEYOON\99. Private\api keys\connect_tl_report`   ← 사본(다른 PC용, 2026-11-01 P8로 이동)
 
 볼트 쪽은 `connect_tl_report/README.md` 의 방침대로 "볼트만 있으면 어느 PC에서든"
-작업하기 위한 사본이다. 폴더 이름이 `connect` 가 아니라 **`secrets`** 라 다르다.
-⚠ 볼트는 Obsidian Sync·Dropbox·구글드라이브 3중 동기화 대상이므로, 그 사본에는
-  `google_token.json`(드라이브 전체 접근권)이 세 서비스로 복제된다는 점을 알고 쓸 것.
+작업하기 위한 사본이다. `99. Private` 는 클라우드 동기화에서 빠지고 SSD 백업에만 담기므로
+  (2026-11-01 P8) 예전처럼 `google_token.json` 이 세 서비스로 복제되는 일은 없다.
 """
 from __future__ import annotations
 
@@ -21,8 +20,8 @@ from pathlib import Path
 
 _CANDIDATES = [
     os.environ.get("MYPT_CRED_DIR"),
-    r"C:\Users\Gram\desktop\connect_tl_report\connect",
-    r"C:\SEYOON\03. Projects\Active\connect_tl_report\secrets",
+    r"C:\BNI\connect_tl_report\connect",
+    r"C:\SEYOON\99. Private\api keys\connect_tl_report",
 ]
 
 
@@ -75,7 +74,7 @@ def airtable_token() -> Path:
 
 _WORK_CANDIDATES = [
     os.environ.get("MYPT_WORK_DIR"),
-    r"C:\Users\Gram\desktop\connect_tl_report\mypowerteam",
+    r"C:\BNI\connect_tl_report\mypowerteam",
 ]
 
 
@@ -122,7 +121,7 @@ def sa_key() -> Path:
         # 볼트는 3중 동기화 중이라 자격증명 정본은 위 자격증명 폴더에 둔다.
         r"C:\SEYOON\99. Private\api keys\rpslist\gcp-key.json",
         r"C:\SEYOON\99. Private\mypowerteam app secret\gcp-key.json",
-        r"C:\SEYOON\03. Projects\Ongoing\rpslist\gcp-key.json",
+        r"C:\SEYOON\03. Projects\rpslist\gcp-key.json",
     ], "서비스계정 키 gcp-key.json")
 
 
@@ -130,7 +129,8 @@ def read_token_file(path: Path, what: str) -> str:
     """`TOKEN : pat...` 또는 값만 한 줄 — 둘 다 받는다."""
     if not path.exists():
         raise SystemExit(f"{what} 토큰 파일이 없다: {path}")
-    raw = path.read_text(encoding="utf-8").strip()
+    # utf-8-sig: 메모장·PowerShell 로 저장하면 맨 앞에 BOM 이 붙어 토큰이 깨진다.
+    raw = path.read_text(encoding="utf-8-sig").strip()
     head = raw.split("\n")[0]
     return (head.split(":", 1)[1] if ":" in head else head).strip()
 

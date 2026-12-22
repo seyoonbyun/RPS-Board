@@ -25,7 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -77,16 +77,73 @@ def is_published(url: str) -> bool | None:
 
 
 def latest_report(kind: str, key_eng: str) -> dict:
-    """pipeline 이 남긴 리포트(멤버 수·시트·페이지 url)."""
+    """pipeline 이 남긴 리포트(멤버 수·시트·페이지 url). `_mtime` 은 파일이 쓰인 시각."""
     pat = f"region_{key_eng}_*.json" if kind == intake.KIND_REGION \
         else f"launch_{key_eng}_*.json"
     files = sorted(SNAP.glob(pat), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
         return {}
     try:
-        return json.loads(files[0].read_text(encoding="utf-8"))
+        d = json.loads(files[0].read_text(encoding="utf-8"))
+        d["_mtime"] = files[0].stat().st_mtime
+        return d
     except Exception:                                        # noqa: BLE001
         return {}
+
+
+def app_report(app: dict) -> dict:
+    return latest_report(app["kind"], app["region_eng"] if app["kind"] == intake.KIND_REGION
+                         else app["chapter_eng"])
+
+
+def reused_page(app: dict, rep: dict | None = None) -> str:
+    """이 건이 **폐쇄 챕터 페이지를 바꿔 쓴 것**이면 옛 페이지 이름, 아니면 빈 값."""
+    plan = ((rep if rep is not None else app_report(app)) or {}).get("plan", {})
+    name = str(plan.get("reused_page") or "")
+    same = str(plan.get("chapter_page_url") or "") == str(app.get("page") or "")
+    return name if (name and same) else ""
+
+
+def _utc(s: str) -> datetime | None:
+    try:
+        return datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def reused_published(rep: dict) -> bool | None:
+    """재사용 페이지의 게시 판정 — **페이지를 바꾼 뒤에 사이트가 게시됐는가.**
+
+    새로 복제한 페이지는 게시 전 404 라 공개 주소로 가릴 수 있다. 바꿔 쓴 페이지는
+    옛 챕터 페이지로 **처음부터 200** 이다(2026-12-22 라이온즈 `/177`). 주소만 보면
+    게시도 안 됐는데 「게시됨」으로 읽혀, 옛 화면인 채로 담당자에게 개설 문자가 나간다.
+    → imweb 의 마지막 게시 시각이 리포트 작성 시각보다 뒤인지로 가린다.
+    """
+    made = _utc(rep.get("created_utc") or "") or (
+        datetime.fromtimestamp(rep["_mtime"], tz=timezone.utc) if rep.get("_mtime") else None)
+    if not made:
+        return None
+    try:
+        from imweb_client import ImwebClient, ensure_login
+        with ImwebClient() as im:
+            if not ensure_login(im):
+                return None
+            st = im.publish_state()
+    except Exception as e:                                   # noqa: BLE001
+        print(f"   ⚠ 게시 시각 확인 실패: {type(e).__name__} {e}", file=sys.stderr)
+        return None
+    if str((st.get("publish") or {}).get("status") or "") in ("RUNNING", "PENDING", "IN_PROGRESS"):
+        return None                                          # 게시가 도는 중 — 다음 주기에
+    last = _utc(st.get("lastPublishedAt") or "")
+    return bool(last and last > made)
+
+
+def publish_status(app: dict, rep: dict | None = None) -> bool | None:
+    """이 건이 공개됐는가. 재사용 페이지는 게시 시각으로, 나머지는 공개 주소로 본다."""
+    rep = rep if rep is not None else app_report(app)
+    if reused_page(app, rep):
+        return reused_published(rep)
+    return is_published(app["page"])
 
 
 def region_board_text(app: dict, when: datetime) -> str:
@@ -158,9 +215,12 @@ def main() -> int:
     for x in todo:
         label = (x["region_kor"] or x["region_eng"]) if x["kind"] == intake.KIND_REGION \
             else f"{x['region_kor']} {x['chapter_kor']}"
-        state = is_published(x["page"])
-        mark = {True: "게시됨", False: "아직 404 (게시 전)", None: "판정 불가"}[state]
-        print(f"  · {x['row']}행 [{x['kind']}] {label} · /{x['page'] or '-'} → {mark}")
+        rep = app_report(x)
+        reused = reused_page(x, rep)
+        state = publish_status(x, rep)
+        mark = {True: "게시됨", False: "아직 게시 전", None: "판정 불가"}[state]
+        print(f"  · {x['row']}행 [{x['kind']}] {label} · /{x['page'] or '-'} → {mark}"
+              + (f"  (재사용 페이지 `{reused}` — 게시 시각으로 판정)" if reused else ""))
         if state is not True:
             continue
         if not a.apply:
@@ -168,8 +228,6 @@ def main() -> int:
             continue
 
         when = datetime.now()
-        rep = latest_report(x["kind"], x["region_eng"] if x["kind"] == intake.KIND_REGION
-                            else x["chapter_eng"])
         plan = (rep or {}).get("plan", {})
 
         # 게시가 확인된 **지금** 지역 페이지에 챕터 카드를 붙인다.
